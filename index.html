@@ -170,7 +170,9 @@
                 <h3 class="text-sm font-bold text-amber-400 flex items-center gap-1.5">
                     🏆 최고 기록 (HALL OF FAME)
                 </h3>
-                <span class="text-[10px] text-neutral-500">TOP 5</span>
+                <button onclick="clearLeaderboards()" title="랭킹 기록 전체 삭제" class="text-[10px] text-neutral-500 hover:text-red-400 border border-neutral-700 hover:border-red-500 px-1.5 py-0.5 rounded transition">
+                    초기화
+                </button>
             </div>
             
             <p class="text-[11px] text-neutral-400 leading-tight">
@@ -414,19 +416,34 @@
             dealerHp: 3,
             playerShield: false,
             dealerShield: false,
+            chamber: [],
             playerItems: [],
             dealerItems: [],
-            chamber: [],
+            turn: 'player',
+            lastHitTarget: 'player',
             isSawed: false,
             isCuffed: false,
-            turn: 'player',
             isLockActions: false,
             totalEarnings: 0,
-            lastHitTarget: 'player'
+            modalNextAction: null
         };
 
-        // 기본 더미 데이터를 비워서 순수 플레이 기록만 남도록 설정
-        let leaderboards = [];
+        // 로컬 스토리지 키 설정
+        const STORAGE_KEY = 'buckshot_roulette_records_v2';
+        let leaderboards = JSON.parse(localStorage.getItem(STORAGE_KEY)) || [];
+
+        function saveLeaderboards() {
+            localStorage.setItem(STORAGE_KEY, JSON.stringify(leaderboards));
+        }
+
+        function clearLeaderboards() {
+            leaderboards = [];
+            localStorage.removeItem(STORAGE_KEY);
+            localStorage.removeItem('buckshot_leaderboard');
+            localStorage.removeItem('leaderboards');
+            playSound('click');
+            renderLeaderboard();
+        }
 
         function renderLeaderboard() {
             const container = document.getElementById('leaderboard-list');
@@ -467,6 +484,7 @@
             leaderboards.sort((a, b) => b.cash - a.cash);
             leaderboards = leaderboards.slice(0, 5);
 
+            saveLeaderboards();
             renderLeaderboard();
         }
 
@@ -550,10 +568,8 @@
             const input = document.getElementById('player-name-input');
             const rawName = input.value.trim() || 'PLAYER';
             
-            // 특수문자나 이전 카운트 제거 후 기준 이름 저장
             gameState.basePlayerName = rawName.replace(/\s*\d+$/, '');
             
-            // 카운트 적용
             if (deathCount > 0) {
                 gameState.playerName = `${gameState.basePlayerName} ${deathCount + 1}`;
             } else {
@@ -592,7 +608,6 @@
             for (let i = 0; i < liveCount; i++) gameState.chamber.push('live');
             for (let i = 0; i < blankCount; i++) gameState.chamber.push('blank');
 
-            // Shuffle
             for (let i = gameState.chamber.length - 1; i > 0; i--) {
                 const j = Math.floor(Math.random() * (i + 1));
                 [gameState.chamber[i], gameState.chamber[j]] = [gameState.chamber[j], gameState.chamber[i]];
@@ -809,175 +824,236 @@
             gameState.isLockActions = true;
             updateUI();
 
-            const statusEl = document.getElementById('gun-status-text');
-            statusEl.innerHTML = `<p class="text-amber-400 font-bold">🤖 DEALER가 생각 중입니다...</p>`;
             await sleep(1000);
 
-            if (gameState.dealerItems.length > 0 && Math.random() < 0.6) {
-                const itemIdx = Math.floor(Math.random() * gameState.dealerItems.length);
-                const itemKey = gameState.dealerItems.splice(itemIdx, 1)[0];
-                playSound('item');
-                await executeItemEffect(itemKey, 'dealer');
-                updateUI();
-                await sleep(800);
+            // 딜러 아이템 사용 인공지능
+            let knownBullet = null;
+
+            while (gameState.dealerItems.length > 0 && gameState.chamber.length > 0) {
+                if (gameState.dealerHp <= 0 || gameState.playerHp <= 0) return;
+
+                let usedIndex = -1;
+
+                // 체력 회복 아이템 우선 사용
+                if (gameState.dealerHp < ROUND_CONFIGS[gameState.round].hp) {
+                    usedIndex = gameState.dealerItems.findIndex(k => k === 'cigarette' || k === 'medicine');
+                }
+                // 방어막이 없으면 소화기 사용
+                if (usedIndex === -1 && !gameState.dealerShield) {
+                    usedIndex = gameState.dealerItems.findIndex(k => k === 'extinguisher');
+                }
+                // 약실 확인
+                if (usedIndex === -1 && knownBullet === null) {
+                    usedIndex = gameState.dealerItems.findIndex(k => k === 'magnifier');
+                    if (usedIndex !== -1) knownBullet = gameState.chamber[0];
+                }
+                // 실탄일 때 톱과 수갑 연계
+                if (usedIndex === -1 && (knownBullet === 'live' || gameState.chamber.filter(b => b === 'live').length > gameState.chamber.length / 2)) {
+                    if (!gameState.isSawed) {
+                        usedIndex = gameState.dealerItems.findIndex(k => k === 'saw');
+                    }
+                    if (usedIndex === -1 && !gameState.isCuffed) {
+                        usedIndex = gameState.dealerItems.findIndex(k => k === 'cuffs');
+                    }
+                }
+                // 공포탄일 때 맥주 또는 전환기 사용
+                if (usedIndex === -1 && knownBullet === 'blank') {
+                    usedIndex = gameState.dealerItems.findIndex(k => k === 'inverter' || k === 'beer');
+                    if (usedIndex !== -1) {
+                        if (gameState.dealerItems[usedIndex] === 'inverter') knownBullet = 'live';
+                        else knownBullet = null;
+                    }
+                }
+
+                if (usedIndex !== -1) {
+                    const itemKey = gameState.dealerItems.splice(usedIndex, 1)[0];
+                    playSound('item');
+                    await executeItemEffect(itemKey, 'dealer');
+                    updateUI();
+                    if (gameState.chamber.length === 0) return;
+                } else {
+                    break;
+                }
             }
 
-            const target = Math.random() < 0.7 ? 'player' : 'self';
+            // 사격 대상 결정
+            let target = 'player';
+            const liveCount = gameState.chamber.filter(b => b === 'live').length;
+            const totalCount = gameState.chamber.length;
+
+            if (knownBullet === 'live') {
+                target = 'player';
+            } else if (knownBullet === 'blank') {
+                target = 'dealer';
+            } else {
+                target = (liveCount / totalCount >= 0.5) ? 'player' : 'dealer';
+            }
+
             await shoot(target, 'dealer');
         }
 
         function checkGameOver() {
             if (gameState.playerHp <= 0) {
-                recordHighScore(gameState.totalEarnings);
+                const earnedBeforeDeath = gameState.totalEarnings;
+                recordHighScore(earnedBeforeDeath);
+
+                // 사망 시 모든 자산 및 색상 몰수 초기화
+                deathCount += 1;
                 gameState.totalEarnings = 0;
                 gameState.ownedColors = [];
                 gameState.nameColor = '#e5e7eb';
 
-                // 사망 시 횟수 증가
-                deathCount++;
-
-                const nameEl = document.getElementById('player-display-name');
-                if (nameEl) nameEl.style.color = '#e5e7eb';
-
-                showModal('DEATH', '당신은 사망했습니다. 지금까지 번 모든 상금과 상점에서 구매한 모든 혜택을 잃었습니다.', false);
+                showModal(
+                    "YOU ARE DEAD",
+                    `사망했습니다! 누적 상금($${earnedBeforeDeath.toLocaleString()})과 보유한 모든 이름 색상이 몰수됩니다.`,
+                    "로비로 돌아가기",
+                    false,
+                    () => {
+                        returnToLobby();
+                    }
+                );
                 return true;
             }
+
             if (gameState.dealerHp <= 0) {
                 const reward = ROUND_CONFIGS[gameState.round].reward;
                 gameState.totalEarnings += reward;
+                updateUI();
 
                 if (gameState.round < 3) {
-                    showModal(`ROUND ${gameState.round} CLEAR`, `승리했습니다! 상금 $${reward.toLocaleString()} 획득! (누적: $${gameState.totalEarnings.toLocaleString()})\n다음 라운드로 도전하시겠습니까?`, true);
+                    const nextRound = gameState.round + 1;
+                    showModal(
+                        `ROUND ${gameState.round} CLEAR!`,
+                        `상금 $${reward.toLocaleString()} 획득! (누적 상금: $${gameState.totalEarnings.toLocaleString()})\n다음 라운드에 도전하시겠습니까?`,
+                        `ROUND ${nextRound} 도전`,
+                        true,
+                        () => {
+                            initRound(nextRound);
+                        }
+                    );
                 } else {
                     recordHighScore(gameState.totalEarnings);
-                    showModal('JACKPOT!', `축하합니다! 모든 라운드를 클리어하고 총 $${gameState.totalEarnings.toLocaleString()}의 상금을 획득하셨습니다!`, 'win');
+                    showModal(
+                        "🏆 JACKPOT! FINAL WINNER!",
+                        `모든 라운드를 제패했습니다! 최종 상금 $${gameState.totalEarnings.toLocaleString()}을 획득했습니다!`,
+                        "로비로 복귀",
+                        false,
+                        () => {
+                            returnToLobby();
+                        }
+                    );
                 }
                 return true;
             }
+
             return false;
         }
 
-        function showModal(title, desc, isNext) {
+        function showModal(title, desc, btnText, showCashout, nextCallback) {
             document.getElementById('modal-title').innerText = title;
             document.getElementById('modal-desc').innerText = desc;
-            const btn = document.getElementById('modal-btn');
+            document.getElementById('modal-btn').innerText = btnText;
+
             const cashoutBtn = document.getElementById('modal-cashout-btn');
-
-            cashoutBtn.classList.add('hidden');
-
-            if (isNext === 'win') {
-                btn.innerText = '메인 로비로 돌아가기';
-                btn.onclick = resetToLobby;
-            } else if (isNext) {
-                btn.innerText = `다음 라운드 도전 (ROUND ${gameState.round + 1})`;
-                btn.onclick = () => {
-                    document.getElementById('modal').classList.add('hidden');
-                    initRound(gameState.round + 1);
-                };
+            if (showCashout) {
                 cashoutBtn.classList.remove('hidden');
             } else {
-                btn.innerText = '처음부터 다시 도전';
-                btn.onclick = resetToLobby;
+                cashoutBtn.classList.add('hidden');
             }
 
+            gameState.modalNextAction = nextCallback;
             document.getElementById('modal').classList.remove('hidden');
         }
 
-        function cashoutAndExit() {
-            playSound('item');
-            recordHighScore(gameState.totalEarnings);
+        function closeModalNext() {
             document.getElementById('modal').classList.add('hidden');
-            resetToLobby();
-        }
-
-        function resetToLobby() {
-            document.getElementById('modal').classList.add('hidden');
-            document.getElementById('game-screen').classList.add('hidden');
-            document.getElementById('game-screen').classList.remove('flex');
-            document.getElementById('lobby-screen').classList.remove('hidden');
-            document.getElementById('total-cash').innerText = `$${gameState.totalEarnings.toLocaleString()}`;
-
-            // 사망으로 로비 복귀 시 입력창의 이름에 다음 회차 번호 자동 반영
-            const nameInput = document.getElementById('player-name-input');
-            if (nameInput) {
-                if (deathCount > 0) {
-                    nameInput.value = `${gameState.basePlayerName || 'PLAYER'} ${deathCount + 1}`;
-                }
+            if (gameState.modalNextAction) {
+                const action = gameState.modalNextAction;
+                gameState.modalNextAction = null;
+                action();
             }
         }
 
+        function cashoutAndExit() {
+            document.getElementById('modal').classList.add('hidden');
+            recordHighScore(gameState.totalEarnings);
+            returnToLobby();
+        }
+
+        function returnToLobby() {
+            document.getElementById('game-screen').classList.add('hidden');
+            document.getElementById('game-screen').classList.remove('flex');
+            document.getElementById('lobby-screen').classList.remove('hidden');
+
+            const input = document.getElementById('player-name-input');
+            if (deathCount > 0) {
+                input.value = `${gameState.basePlayerName} ${deathCount + 1}`;
+            } else {
+                input.value = gameState.basePlayerName;
+            }
+
+            gameState.round = 1;
+            updateUI();
+        }
+
+        // 상점(SHOP) 기능 제어
         function openShopModal() {
-            document.getElementById('shop-total-cash').innerText = `$${gameState.totalEarnings.toLocaleString()}`;
-            updateShopButtons();
+            playSound('click');
+            updateShopUI();
             document.getElementById('shop-modal').classList.remove('hidden');
         }
 
         function closeShopModal() {
+            playSound('click');
             document.getElementById('shop-modal').classList.add('hidden');
         }
 
-        function updateShopButtons() {
-            const items = [
-                { key: 'red', color: '#ef4444' },
-                { key: 'gold', color: '#fbbf24' },
-                { key: 'cyan', color: '#22d3ee' },
-                { key: 'purple', color: '#c084fc' },
-                { key: 'emerald', color: '#34d399' },
-                { key: 'pink', color: '#f472b6' },
-                { key: 'orange', color: '#fb923c' },
-                { key: 'silver', color: '#cbd5e1' }
-            ];
-
-            items.forEach(item => {
-                const btn = document.getElementById(`buy-btn-${item.key}`);
+        function updateShopUI() {
+            document.getElementById('shop-total-cash').innerText = `$${gameState.totalEarnings.toLocaleString()}`;
+            const colors = ['red', 'gold', 'cyan', 'purple', 'emerald', 'pink', 'orange', 'silver'];
+            colors.forEach(id => {
+                const btn = document.getElementById(`buy-btn-${id}`);
                 if (!btn) return;
-
-                if (gameState.ownedColors.includes(item.key)) {
-                    if (gameState.nameColor === item.color) {
-                        btn.innerText = '착용 중';
-                        btn.className = "px-3 py-1.5 bg-green-800 text-white text-xs font-bold rounded cursor-default";
-                        btn.onclick = null;
-                    } else {
-                        btn.innerText = '착용하기';
-                        btn.className = "px-3 py-1.5 bg-blue-700 hover:bg-blue-600 text-white text-xs font-bold rounded transition";
-                        btn.onclick = () => equipNameColor(item.color, item.key);
-                    }
+                if (gameState.ownedColors.includes(id)) {
+                    btn.innerText = '착용하기';
+                    btn.className = "px-3 py-1.5 bg-green-700 hover:bg-green-600 text-white text-xs font-bold rounded transition";
+                } else {
+                    btn.innerText = '구매';
+                    btn.className = "px-3 py-1.5 bg-amber-700 hover:bg-amber-600 text-white text-xs font-bold rounded transition";
                 }
             });
         }
 
-        function buyNameColor(colorHex, price, colorKey) {
+        function buyNameColor(hexColor, price, colorId) {
+            playSound('click');
+            if (gameState.ownedColors.includes(colorId)) {
+                gameState.nameColor = hexColor;
+                updateUI();
+                updateShopUI();
+                return;
+            }
+
             if (gameState.totalEarnings < price) {
-                alert(`상금이 부족합니다! (필요: $${price.toLocaleString()})`);
+                alert(`상금이 부족합니다! (필요 금액: $${price.toLocaleString()})`);
                 return;
             }
 
             gameState.totalEarnings -= price;
-            gameState.ownedColors.push(colorKey);
-            gameState.nameColor = colorHex;
-
+            gameState.ownedColors.push(colorId);
+            gameState.nameColor = hexColor;
             playSound('item');
             updateUI();
-            openShopModal();
-        }
-
-        function equipNameColor(colorHex, colorKey) {
-            gameState.nameColor = colorHex;
-            playSound('click');
-            updateUI();
-            openShopModal();
+            updateShopUI();
         }
 
         function resetNameColor() {
-            gameState.nameColor = '#e5e7eb';
             playSound('click');
+            gameState.nameColor = '#e5e7eb';
             updateUI();
-            openShopModal();
         }
 
-        window.addEventListener('DOMContentLoaded', () => {
-            renderLeaderboard();
-        });
+        // 초기 렌더링 실행
+        renderLeaderboard();
     </script>
 </body>
 </html>
