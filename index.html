@@ -289,7 +289,7 @@
         let bgmGain = null;
         let isBgmOn = false;
 
-        // 회차 카운터 변수 추가
+        // 회차 카운터 변수
         let deathCount = 0;
 
         function initAudio() {
@@ -425,11 +425,8 @@
             lastHitTarget: 'player'
         };
 
-        let leaderboards = [
-            { name: "DEALER_KILLER", cash: 70000, color: "#fbbf24", date: "RECORD" },
-            { name: "RISK_TAKER", cash: 30000, color: "#ef4444", date: "RECORD" },
-            { name: "SURVIVOR", cash: 10000, color: "#34d399", date: "RECORD" }
-        ];
+        // 기본 더미 데이터를 비워서 순수 플레이 기록만 남도록 설정
+        let leaderboards = [];
 
         function renderLeaderboard() {
             const container = document.getElementById('leaderboard-list');
@@ -556,7 +553,7 @@
             // 특수문자나 이전 카운트 제거 후 기준 이름 저장
             gameState.basePlayerName = rawName.replace(/\s*\d+$/, '');
             
-            // 카운트 적용 (deathCount가 0이면 이름 그대로, 1 이상이면 이름 + 번호)
+            // 카운트 적용
             if (deathCount > 0) {
                 gameState.playerName = `${gameState.basePlayerName} ${deathCount + 1}`;
             } else {
